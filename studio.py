@@ -55,6 +55,7 @@ def terminal_rows(capture):
     rows=[[]]
     fg=bg=-1
     reverse=bold=False
+    basic_fg=None
 
     def append(text):
         parts=CONTROL.sub("",text).expandtabs(4).split("\n")
@@ -62,7 +63,7 @@ def terminal_rows(capture):
             if i: rows.append([])
             if not part: continue
             front=fg
-            if bold and front in ANSI16[:8]: front=ANSI16[ANSI16.index(front)+8]
+            if bold and basic_fg is not None: front=ANSI16[basic_fg+8]
             back=bg
             if reverse: front,back=(back if back>=0 else 0x10172a),(front if front>=0 else 0xabbfd7)
             rows[-1].append([part,front,back])
@@ -79,13 +80,15 @@ def terminal_rows(capture):
         i=0
         while i<len(codes):
             c=codes[i];i+=1
-            if c==0: fg=bg=-1;reverse=bold=False
+            if c==0: fg=bg=-1;reverse=bold=False;basic_fg=None
             elif c==1: bold=True
             elif c==22: bold=False
             elif c in (7,27):reverse=c==7
-            elif c==39: fg=-1
+            elif c==39: fg=-1;basic_fg=None
             elif c==49: bg=-1
-            elif 30<=c<=37 or 90<=c<=97: fg=palette(c-30 if c<90 else c-82)
+            elif 30<=c<=37 or 90<=c<=97:
+                basic_fg=c-30 if c<90 else None
+                fg=palette(c-30 if c<90 else c-82)
             elif 40<=c<=47 or 100<=c<=107: bg=palette(c-40 if c<100 else c-92)
             elif c in (38,48) and i<len(codes):
                 mode=codes[i];i+=1
@@ -95,7 +98,7 @@ def terminal_rows(capture):
                     if max(r,g,b)>255:continue
                     rgb=r<<16 | g<<8 | b
                 else:continue
-                if c==38:fg=rgb
+                if c==38:fg=rgb;basic_fg=None
                 else:bg=rgb
     append(capture[end:])
     while rows and not rows[-1]:rows.pop()
