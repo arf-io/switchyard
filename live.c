@@ -16,10 +16,19 @@ static const NtRgba fog={171,192,216,255},dim={96,129,159,255},jade={123,235,196
 static const NtKeyChord shortcuts[]={
     {'1',0},{'2',0},{'3',0},{'4',0},{'j',0},{'k',0},{'i',0},{'t',0},{'q',0},{'m',0},{'g',0},
     {'e',0},{'p',0},{'u',0},{'d',0},{'s',0},{NT_KEY_TAB,0},{NT_KEY_PAGE_UP,0},{NT_KEY_PAGE_DOWN,0},
-    {NT_KEY_UP,0},{NT_KEY_DOWN,0},{NT_KEY_LEFT,0},{NT_KEY_RIGHT,0},{NT_KEY_HOME,0},{NT_KEY_ESCAPE,0}};
+    {NT_KEY_UP,0},{NT_KEY_DOWN,0},{NT_KEY_LEFT,0},{NT_KEY_RIGHT,0},{NT_KEY_HOME,0},{NT_KEY_ESCAPE,0},
+    {'[',0},{']',0},{NT_KEY_ENTER,0}};
 static const NtKeyChord composing[]={{NT_KEY_ESCAPE,0},{NT_KEY_ENTER,0}};
 static const char *field(JsonObject *o,const char *key){
     return o?json_object_get_string_member_with_default(o,key,""):"";
+}
+static gboolean terminal_input(JsonObject *state){
+    return *field(state,"target")&&!strcmp(field(state,"view"),"terminal")&&
+           !json_object_get_int_member(state,"scroll");
+}
+static void update_policy(Live *l){
+    l->policy=l->typing?(NtDispatchPolicy){composing,G_N_ELEMENTS(composing),false}:
+        (NtDispatchPolicy){shortcuts,G_N_ELEMENTS(shortcuts)-(terminal_input(l->state)?0:1),true};
 }
 static NtByteView bytes(const char *s){return (NtByteView){s,strlen(s)};}
 static NtLabelOptions label(Live *l,const char *s,NtRgba c){
@@ -34,6 +43,11 @@ static gboolean command(Live *l,const char *op,const char *value,const char *mod
     json_object_set_string_member(object,"op",op);json_object_set_string_member(object,"value",value);
     if(model)json_object_set_string_member(object,"model",model);
     if(!strcmp(op,"send"))json_object_set_string_member(object,"target",l->draft_target?l->draft_target:"");
+    if(!strcmp(op,"key")||!strcmp(op,"option")){
+        json_object_set_string_member(object,"target",field(l->display,"instance"));
+        if(!strcmp(op,"option"))
+            json_object_set_array_member(object,"options",json_array_ref(json_object_get_array_member(l->display,"options")));
+    }
     JsonNode *node=json_node_new(JSON_NODE_OBJECT);
     json_node_take_object(node,object);
     char *json=json_to_string(node,false),*line=g_strconcat(json,"\n",NULL);
@@ -157,17 +171,34 @@ static NtRgba line_color(const char *s){
     }
     return fog;
 }
-static NtResult stream(void *user,NtPaintContext *p,NtCellSize size){
-    Live *l=user;int h=size.rows,w=size.columns;
+static NtResult stream(const void *user,NtPaintContext *p,NtCellSize size){
+    Live *l=(Live*)user;
+    if(l->display!=l->state){
+        if(l->display)json_object_unref(l->display);
+        l->display=l->state?json_object_ref(l->state):NULL;
+    }
+    l->tools_x=-1;
+    int h=size.rows,w=size.columns;
     if(!h||w<2)return NT_RESULT_OK;
     const NtMixOptions glass={.ink=NT_MIX_INK_TINTED};
     TRY(nt_paint_mix_fill(p,(NtCellRect){{0,0},size},(NtRgba){16,23,42,255},.72,&glass));
     const char *name=field(l->state,"name"),*lens=field(l->state,"view");
     char *head=g_strdup_printf(" %s   /   %s",*name?name:"Launchpad",*lens?field(l->state,"label"):"Connecting");
-    NtResult status=write_text(p,0,0,w,head,jade);g_free(head);TRY(status);
+    if(terminal_input(l->display)&&w>=22)l->tools_x=w-16;
+    NtResult status=write_text(p,0,0,l->tools_x<0?w:l->tools_x,head,jade);g_free(head);TRY(status);
+    if(l->tools_x>=0){
+        TRY(nt_paint_fill(p,(NtCellRect){{l->tools_x,0},{16,1}},(NtRgba){48,59,83,255}));
+        TRY(write_text(p,l->tools_x,0,w," ↑   ↓   Enter  ",jade));
+    }
     if(!l->lines)return NT_RESULT_OK;
     int n=g_strv_length(l->lines),height=h-1;
     int first=*name&&!strcmp(lens,"terminal")?MAX(0,n-height):0;
+    if(terminal_input(l->display)){
+        JsonArray *hits=json_object_get_array_member(l->display,"hits");
+        for(guint row=0;row<json_array_get_length(hits);row++)
+            if(json_array_get_int_element(hits,row)>=0){first=MIN(first,(int)row);break;}
+    }
+    l->stream_first=first;
     JsonArray *rows=l->state?json_object_get_array_member(l->state,"colors"):NULL;
     for(int y=0;y<height&&first+y<n;y++){
         if(rows&&(guint)(first+y)<json_array_get_length(rows)){
@@ -186,15 +217,58 @@ static NtResult stream(void *user,NtPaintContext *p,NtCellSize size){
     }
     return NT_RESULT_OK;
 }
+static NtResult stream_event(void *user,NtEventContext *ctx,const NtEvent *ev,NtEventReply *reply){
+    Live *l=user;NtCellPoint at;
+    if(nt_event_phase(ctx)!=NT_EVENT_TARGET||
+       (ev->kind!=NT_EVENT_POINTER_DOWN&&ev->kind!=NT_EVENT_POINTER_UP)||
+       ev->data.pointer.button!=NT_BUTTON_PRIMARY)return NT_RESULT_OK;
+    const char *action=NULL,*option=NULL;
+    if(!l->typing&&!l->visuals->outgoing&&terminal_input(l->display)&&nt_event_local_position(ctx,&at)){
+        if(at.y==0&&l->tools_x>=0&&at.x>=l->tools_x){
+            int col=at.x-l->tools_x;
+            action=col<4?"Up":col<8?"Down":"Enter";
+        }else if(at.y>0&&at.x>=1){
+            JsonArray *hits=json_object_get_array_member(l->display,"hits");
+            int row=l->stream_first+at.y-1;
+            if((guint)row<json_array_get_length(hits)){
+                int index=json_array_get_int_element(hits,row);
+                if(index>=0){
+                    JsonArray *options=json_object_get_array_member(l->display,"options");
+                    option=json_array_get_string_element(options,index);
+                }
+            }
+        }
+    }
+    const char *choice=option?option:action;
+    const char *instance=field(l->display,"instance");
+    if(ev->kind==NT_EVENT_POINTER_DOWN){
+        g_free(l->pressed_action);l->pressed_action=g_strdup(choice);
+        g_free(l->pressed_instance);l->pressed_instance=g_strdup(instance);
+        if(choice){reply->focus=true;reply->consume=true;reply->capture=NT_CAPTURE_TAKE;}
+    }else{
+        if(choice&&!g_strcmp0(choice,l->pressed_action)&&!g_strcmp0(instance,l->pressed_instance)){
+            command(l,option?"option":"key",choice,NULL);reply->consume=true;
+        }
+        g_clear_pointer(&l->pressed_action,g_free);
+        g_clear_pointer(&l->pressed_instance,g_free);
+        reply->capture=NT_CAPTURE_RELEASE;
+    }
+    return NT_RESULT_OK;
+}
 static NtResult footer(Live *l){
     const char *s=l->typing?" Enter send   Esc cancel":l->local_notice?l->local_notice:field(l->state,"notice");
+    if(!l->typing&&!l->local_notice&&terminal_input(l->state)){
+        JsonArray *options=json_object_get_array_member(l->state,"options");
+        if(json_array_get_length(options))s=" Click a choice or use ↑/↓   Enter confirms   t attach";
+        else if(!strncmp(s,"j/k agent",9)||!strncmp(s,"1–4 launch",12))s=" Arrows / Enter to agent   [ ] signals   i write   t attach";
+    }
     NtLabelOptions opts=label(l,s,dim);
     TRY(nt_label_set(l->tree,l->foot,&opts));
     opts=label(l,l->typing?" Write ›":" i  ›",l->typing?jade:dim);
     return nt_label_set(l->tree,l->prompt_label,&opts);
 }
 static NtResult refresh(Live *l){
-    l->dirty=true;
+    l->dirty=true;update_policy(l);
     g_strfreev(l->lines);l->lines=g_strsplit(field(l->state,"body"),"\n",-1);
     guint which=0;for(guint i=0;i<G_N_ELEMENTS(views);i++)if(!strcmp(field(l->state,"view"),views[i]))which=i;
     const char *section=field(l->state,"directory");
@@ -228,8 +302,7 @@ static gboolean incoming(GIOChannel *ch,GIOCondition flags,gpointer user){
 
 static NtResult writing(Live *l,bool enable){
     l->typing=enable;
-    l->policy=enable?(NtDispatchPolicy){composing,G_N_ELEMENTS(composing),false}:
-                      (NtDispatchPolicy){shortcuts,G_N_ELEMENTS(shortcuts),true};
+    update_policy(l);
     if(enable){
         g_free(l->draft_target);l->draft_target=g_strdup(field(l->state,"selected"));
         TRY(nt_tree_set_focus(l->tree,l->writer));
@@ -276,8 +349,11 @@ NtResult live_key(Live *l,guint key){
         const char *t=field(l->state,"target");
         if(*t){g_free(l->attach_target);l->attach_target=g_strdup(t);l->attach=true;}
         else notice(l,"Choose a running agent to attach.");
-    }else if(key==NT_KEY_LEFT||key==NT_KEY_RIGHT){
-        command(l,"step",key==NT_KEY_LEFT?"-1":"1",NULL);
+    }else if(terminal_input(l->display)&&(key==NT_KEY_UP||key==NT_KEY_DOWN||key==NT_KEY_LEFT||key==NT_KEY_RIGHT||key==NT_KEY_ENTER)){
+        const char *name=key==NT_KEY_UP?"Up":key==NT_KEY_DOWN?"Down":key==NT_KEY_LEFT?"Left":key==NT_KEY_RIGHT?"Right":"Enter";
+        command(l,"key",name,NULL);
+    }else if(key=='['||key==']'||key==NT_KEY_LEFT||key==NT_KEY_RIGHT){
+        command(l,"step",(key=='['||key==NT_KEY_LEFT)?"-1":"1",NULL);
     }else if(key==NT_KEY_UP||key==NT_KEY_DOWN||key==NT_KEY_PAGE_UP||key==NT_KEY_PAGE_DOWN){
         live_scroll(l,key==NT_KEY_UP?-1:key==NT_KEY_DOWN?1:key==NT_KEY_PAGE_UP?-8:8);
     }else if(key==NT_KEY_HOME)command(l,"latest","",NULL);
@@ -303,7 +379,7 @@ NtResult live_intent(Live *l,NtNodeId id,NtControlEvent ev){
 NtResult live_build(Live *l,NtTree *tree,NtNodeId root,Visuals *vis,NtControlStyle style,
                     const char *repo,const char *agent,const char *model){
     l->tree=tree;l->visuals=vis;l->style=style;l->channel=-1;
-    l->policy=(NtDispatchPolicy){shortcuts,G_N_ELEMENTS(shortcuts),true};
+    update_policy(l);
     vis->word="LIVE";vis->section="Agent workspace";
     NtBoxItem rows[6];for(int i=0;i<6;i++)rows[i]=(NtBoxItem){.rows={.min=1,.max=1,.bounded=true},.grow_columns=true};
     rows[0].rows.min=rows[0].rows.max=2;rows[2].rows.min=rows[2].rows.max=3;
@@ -322,8 +398,8 @@ NtResult live_build(Live *l,NtTree *tree,NtNodeId root,Visuals *vis,NtControlSty
     for(guint i=0;i<7;i++)TRY(nt_button_mount(tree,bar,active,bytes(titles[i]),&nav,&l->actions[i]));
     static const NtComponentOps chart={.measure=score_measure,.layout=score_layout,.paint=score,.event=score_event};
     TRY(nt_tree_mount(tree,col,&chart,l,(NtMountOptions){.enabled=true,.hit_testable=true},&l->score));
-    TRY(nt_label_mount(tree,col,passive,&empty,&l->stream));
-    NtPaintHook body={.before=stream,.replace=true,.user=l};TRY(nt_tree_set_paint_hook(tree,l->stream,&body));
+    static const NtComponentOps body={.measure=score_measure,.layout=score_layout,.paint=stream,.event=stream_event};
+    TRY(nt_tree_mount(tree,col,&body,l,active,&l->stream));
     NtBoxItem entrycols[]={{.columns={.min=8,.max=8,.bounded=true},.grow_rows=true},{.grow_rows=true,.grow_columns=true}};
     row=(NtBoxLayout){.kind=NT_BOX_LAYOUT_ROW,.items=entrycols,.item_count=2};
     TRY(nt_box_layout_mount(tree,col,passive,&row,&compose));
@@ -356,6 +432,8 @@ void live_dispose(Live *l){
     if(l->watch)g_source_remove(l->watch);
     if(l->ready||l->channel>0)close(l->channel);
     if(l->state)json_object_unref(l->state);
+    if(l->display)json_object_unref(l->display);
+    g_free(l->pressed_action);g_free(l->pressed_instance);
     nt_editor_destroy(l->draft);g_strfreev(l->lines);
     g_free(l->local_notice);g_free(l->attach_target);g_free(l->draft_target);
 }

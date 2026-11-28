@@ -19,7 +19,7 @@ switchyard live --agent /path/to/another-interactive-cli .
 
 Use **1** for Claude, **2** for Codex, **3** for Agy, or **4** for Gemini. Each launch creates an independent interactive terminal. **j/k** selects the agent, **i** opens its message line, and **Enter** submits. **t** attaches to the original terminal for menus, approvals, and model selection. **F12** detaches. **q** closes the desk. Reopening Switchyard in the same directory reconnects to its tmux session. To finish a provider session, use that CLI’s own exit action.
 
-Each row in the score records observations for one agent, with the newest at the right. A dot is a change to the terminal screen. ◆ is a tool call, ◇ a result, ╫ a plan, ▥ a usage report, and › operator input. The right edge names the latest observation. Click a mark or use **←/→** to hold that event and inspect its payload while the agents continue. Click a row label or press **s** to follow the terminal again. Use **Tab** to cycle views, or jump directly:
+Each row in the score records observations for one agent, with the newest at the right. A dot is a change to the terminal screen. ◆ is a tool call, ◇ a result, ╫ a plan, ▥ a usage report, and › operator input. The right edge names the latest observation. Click a mark or use **[ / ]** to hold that event and inspect its payload while the agents continue. Click a row label or press **s** to follow the terminal again. Use **Tab** to cycle views, or jump directly:
 
 | Key | View |
 | --- | --- |
@@ -29,7 +29,7 @@ Each row in the score records observations for one agent, with the newest at the
 | **u** | Input and output counts with output growth between provider reports |
 | **d** | Current directory’s Git status, staged and unstaged patches, and new paths |
 
-Arrows or Page Up/Down scroll, and Home returns to the leading edge. Git changes belong to the shared working tree. Claude and Gemini records are matched by the session UUID. Codex reads a rollout when its session process exposes one. Agy and other CLIs always have the native terminal stream. Custom adapters can append JSON lines to their session’s `SWITCHYARD_EVENT_FILE`. Each line contains `kind` (tool, result, plan, text, or usage), `title`, and `detail`. A usage line accepts a stable `id`, `input_tokens`, and `output_tokens`. Repeated counts for the same ID update that measurement. Provider usage arrives in batches.
+In the live terminal, arrows and Enter go directly to the selected agent. Click a folder-trust choice to highlight it, then press Enter or click the Enter control to confirm. Page Up/Down scroll, and Home returns to live input. Git changes belong to the shared working tree. Claude and Gemini records are matched by the session UUID. Codex reads a rollout when its session process exposes one. Agy and other CLIs always have the native terminal stream. Custom adapters can append JSON lines to their session’s `SWITCHYARD_EVENT_FILE`. Each line contains `kind` (tool, result, plan, text, or usage), `title`, and `detail`. A usage line accepts a stable `id`, `input_tokens`, and `output_tokens`. Repeated counts for the same ID update that measurement. Provider usage arrives in batches.
 
 ## Build
 

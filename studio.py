@@ -105,9 +105,10 @@ def terminal_rows(capture):
     return rows
 
 
-def wrap_terminal(rows, width):
+def wrap_terminal(rows, width, origins=None):
     wrapped=[]
-    for row in rows:
+    for row_index,row in enumerate(rows):
+        start_row=len(wrapped)
         current=[];used=0
         for text,fg,bg in row:
             start=0
@@ -119,7 +120,36 @@ def wrap_terminal(rows, width):
                 used+=cells
             if start<len(text):current.append([text[start:],fg,bg])
         wrapped.append(current)
+        if origins is not None: origins.extend([row_index]*(len(wrapped)-start_row))
     return wrapped
+
+
+def menu_options(lines):
+    """Find the highlighted choice and its contiguous list of same-indent peers."""
+    for active in range(len(lines)-1,-1,-1):
+        match=re.fullmatch(r"( *)([❯›>]) (\S.*)",lines[active].rstrip())
+        if not match: continue
+        indent=len(match[1])+2
+        def label(i):
+            if i==active: return match[3]
+            line=lines[i].rstrip()
+            if line[:indent]==" "*indent and line[indent:indent+1].strip():
+                return line[indent:]
+            return ""
+        start=end=active
+        while start and label(start-1): start-=1
+        while end+1<len(lines) and label(end+1): end+=1
+        # Old menus in scrollback are text once a new message follows them.
+        footer=[line.strip().lower() for line in lines[end+1:] if line.strip()]
+        if len(footer)>2 or any(not re.search(r"\b(enter|esc|navigate)\b",line) for line in footer):
+            continue
+        names=[label(i) for i in range(start,end+1)]
+        if len(names)<2 or len(set(names))!=len(names):continue
+        numbered=all(re.match(rf"^{n}[.)]\s",name) for n,name in enumerate(names,1))
+        trust=any("trust" in line.lower() for line in lines[max(0,start-18):start])
+        if numbered or (trust and any("trust" in name.lower() for name in names)):
+            return start,active,names
+    return 0,0,[]
 
 
 def summarize(value):
@@ -412,7 +442,24 @@ class Studio:
 
     def command(self, cmd):
         op=cmd["op"]; val=cmd.get("value","")
-        if op=="launch": self.launch(val,cmd.get("model",""))
+        if op in ("key","option"):
+            lane=self.lanes.get(self.selected)
+            if (not lane or lane.dead or cmd.get("target")!=lane.ident or
+                self.lens!="terminal" or self.scroll):
+                raise ValueError("Return to the selected agent’s live terminal to interact.")
+            if op=="key":
+                if val not in ("Up","Down","Left","Right","Enter"):return
+                tm("send-keys","-t",lane.pane,val)
+            else:
+                # Only the current visible pane can receive a selection from the mirror.
+                lines=tm("capture-pane","-p","-J","-t",lane.pane).splitlines()
+                start,active,names=menu_options(lines)
+                if val not in names or names!=cmd.get("options"):
+                    raise ValueError("The menu changed. Select again in the current view.")
+                distance=start+names.index(val)-active
+                if distance:tm("send-keys","-t",lane.pane,*(["Down" if distance>0 else "Up"]*abs(distance)))
+                self.notice="Selection highlighted. Press Enter to confirm."
+        elif op=="launch": self.launch(val,cmd.get("model",""))
         elif op=="send":
             if cmd.get("target")!=self.selected: raise ValueError("Agent selection changed. Submit a new message to this agent.")
             self.send(val)
@@ -486,19 +533,29 @@ class Studio:
                 fragment.append(ch);width+=span
             lines.append("".join(fragment))
         if not lines:lines=[""]
-        colors=[]
+        colors=[];hits=[];options=[]
         if self.lens=="terminal" and lane and lane.colors:
-            colors=wrap_terminal(lane.colors,self.width)
+            origins=[]
+            screen_lines=lane.screen.splitlines()
+            start,_,options=menu_options(screen_lines)
+            extent=len(lane.colors)
+            if options:
+                while extent and not any(text.strip() for text,_,_ in lane.colors[extent-1]):
+                    extent-=1
+            colors=wrap_terminal(lane.colors[:extent],self.width,origins)
             self.scroll=min(self.scroll,len(colors)-1)
             stop=len(colors)-self.scroll
-            colors=colors[max(0,stop-80):stop]
+            visible=slice(max(0,stop-80),stop)
+            colors=colors[visible]
+            hits=[i-start if start<=i<start+len(options) else -1 for i in origins[visible]]
             lines=["".join(run[0] for run in row) for row in colors]
         else:
             self.scroll=min(self.scroll,len(lines)-1)
             lines=lines[self.scroll:self.scroll+80]
         return {"lanes":[{"name":Path(p.cli).name,"id":p.pane,"score":[m[1] for m in p.score],"first":p.serial-len(p.score)+1,"dead":p.dead} for p in self.lanes.values()],
                 "name":Path(lane.cli).name if lane else "", "selected":self.selected or "", "view":self.lens,"label":label,
-                "body":"\n".join(lines),"colors":colors,"notice":self.notice,"session":self.session,
+                "body":"\n".join(lines),"colors":colors,"hits":hits,"options":options,
+                "instance":lane.ident if lane else "","notice":self.notice,"session":self.session,
                 "target":self.session+":"+lane.window if lane and not lane.dead else "",
                 "pin":self.pinned[0] if self.pinned else 0,"directory":Path(self.repo).name or self.repo,"available":self.available,"scroll":self.scroll}
 

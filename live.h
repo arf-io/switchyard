@@ -9,7 +9,9 @@ typedef struct {
     NtNodeId score, stream, foot, writer, prompt_label, actions[7];
     NtEditor *draft;
     NtDispatchPolicy policy;
-    JsonObject *state;
+    JsonObject *state,*display;
+    int stream_first, tools_x;
+    char *pressed_action,*pressed_instance;
     gchar **lines, *local_notice, *attach_target, *draft_target;
     gboolean typing, attach, ready, dirty;
     guint watch, width;
