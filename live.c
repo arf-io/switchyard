@@ -1,5 +1,6 @@
 #include "live.h"
 #include <nocturne/paint_mix.h>
+#include <nocturne/prompt.h>
 #include <errno.h>
 #include <signal.h>
 #include <stdio.h>
@@ -10,14 +11,16 @@
 static const NtMountOptions passive={.enabled=true},active={.enabled=true,.focusable=true,.hit_testable=true};
 static const char *const providers[]={"claude","codex","agy","gemini"};
 static const char *const titles[]={"1 Claude","2 Codex","3 Agy","4 Gemini","Message","Attach","View"};
-static const char *const views[]={"terminal","events","plan","usage","files"};
+static const char *const views[]={"terminal","events","plan","usage","files","prose","tools","edits","policy","party","chief"};
+static const guint channel_views[]={0,5,6,7,8,4,9,10};
+static const char *const channels[]={"Live","Prose","Tools","Edits","Policy","Diff","Party","Chief"};
 static const NtRgba fog={171,192,216,255},dim={96,129,159,255},jade={123,235,196,255},
     amber={247,187,121,255},iris={198,171,255,255},rose={255,155,155,255};
 static const NtKeyChord shortcuts[]={
     {'1',0},{'2',0},{'3',0},{'4',0},{'j',0},{'k',0},{'i',0},{'t',0},{'q',0},{'m',0},{'g',0},
     {'e',0},{'p',0},{'u',0},{'d',0},{'s',0},{NT_KEY_TAB,0},{NT_KEY_PAGE_UP,0},{NT_KEY_PAGE_DOWN,0},
     {NT_KEY_UP,0},{NT_KEY_DOWN,0},{NT_KEY_LEFT,0},{NT_KEY_RIGHT,0},{NT_KEY_HOME,0},{NT_KEY_ESCAPE,0},
-    {'[',0},{']',0},{NT_KEY_ENTER,0}};
+    {'l',0},{'o',0},{'w',0},{'y',0},{'h',0},{'c',0},{'a',0},{'b',0},{'x',0},{'[',0},{']',0},{NT_KEY_ENTER,0}};
 static const NtKeyChord composing[]={{NT_KEY_ESCAPE,0},{NT_KEY_ENTER,0}};
 static const char *field(JsonObject *o,const char *key){
     return o?json_object_get_string_member_with_default(o,key,""):"";
@@ -42,6 +45,7 @@ static gboolean command(Live *l,const char *op,const char *value,const char *mod
     JsonObject *object=json_object_new();
     json_object_set_string_member(object,"op",op);json_object_set_string_member(object,"value",value);
     if(model)json_object_set_string_member(object,"model",model);
+    if(!strcmp(op,"appoint"))json_object_set_string_member(object,"target",field(l->display,"instance"));
     if(!strcmp(op,"send"))json_object_set_string_member(object,"target",l->draft_target?l->draft_target:"");
     if(!strcmp(op,"key")||!strcmp(op,"option")){
         json_object_set_string_member(object,"target",field(l->display,"instance"));
@@ -95,6 +99,7 @@ static const Signal signals[]={
     {"tool","◆",{244,181,109,255}},{"result","◇",{232,194,148,255}},
     {"plan","╫",{209,158,251,255}},{"usage","▥",{131,223,185,255}},
     {"text","━",{128,205,247,255}},{"input","›",{239,179,188,255}},
+    {"edit","▧",{217,169,251,255}},{"policy","!",{252,172,143,255}},
     {"life","●",{173,181,239,255}},{"screen","·",{126,158,205,255}}
 };
 static const Signal *signal_for(const char *kind){
@@ -183,7 +188,8 @@ static NtResult stream(const void *user,NtPaintContext *p,NtCellSize size){
     const NtMixOptions glass={.ink=NT_MIX_INK_TINTED};
     TRY(nt_paint_mix_fill(p,(NtCellRect){{0,0},size},(NtRgba){16,23,42,255},.72,&glass));
     const char *name=field(l->state,"name"),*lens=field(l->state,"view");
-    char *head=g_strdup_printf(" %s   /   %s",*name?name:"Launchpad",*lens?field(l->state,"label"):"Connecting");
+    const char *owner=(!strcmp(lens,"files")||!strcmp(lens,"party")||!strcmp(lens,"chief"))?field(l->state,"directory"):name;
+    char *head=g_strdup_printf(" %s   /   %s",*owner?owner:"Launchpad",*lens?field(l->state,"label"):"Connecting");
     if(terminal_input(l->display)&&w>=22)l->tools_x=w-16;
     NtResult status=write_text(p,0,0,l->tools_x<0?w:l->tools_x,head,jade);g_free(head);TRY(status);
     if(l->tools_x>=0){
@@ -256,21 +262,33 @@ static NtResult stream_event(void *user,NtEventContext *ctx,const NtEvent *ev,Nt
     return NT_RESULT_OK;
 }
 static NtResult footer(Live *l){
-    const char *s=l->typing?" Enter send   Esc cancel":l->local_notice?l->local_notice:field(l->state,"notice");
+    const char *view=field(l->state,"view");
+    const char *s=l->typing?(!strcmp(l->draft_op,"mandate")?" Enter save mandate   Esc cancel":" Enter send   Esc cancel"):l->local_notice?l->local_notice:field(l->state,"notice");
     if(!l->typing&&!l->local_notice&&terminal_input(l->state)){
         JsonArray *options=json_object_get_array_member(l->state,"options");
         if(json_array_get_length(options))s=" Click a choice or use ↑/↓   Enter confirms   t attach";
         else if(!strncmp(s,"j/k agent",9)||!strncmp(s,"1–4 launch",12))s=" Arrows / Enter to agent   [ ] signals   i write   t attach";
     }
+    if(!l->typing&&!l->local_notice&&(!strcmp(view,"chief")||!strcmp(view,"party"))&&
+       (!strncmp(s,"1–4",5)||!strncmp(s,"j/k",3)))
+        s=!strcmp(view,"chief")?" j/k select    a appoint    i mandate    b brief":" i post    b invite selected agent    j/k select";
     NtLabelOptions opts=label(l,s,dim);
     TRY(nt_label_set(l->tree,l->foot,&opts));
-    opts=label(l,l->typing?" Write ›":" i  ›",l->typing?jade:dim);
+    opts=label(l,l->typing?(!strcmp(l->draft_op,"party")?" Party ›":!strcmp(l->draft_op,"mandate")?" Chief ›":" Write ›"):" i  ›",l->typing?jade:dim);
     return nt_label_set(l->tree,l->prompt_label,&opts);
 }
 static NtResult refresh(Live *l){
     l->dirty=true;update_policy(l);
     g_strfreev(l->lines);l->lines=g_strsplit(field(l->state,"body"),"\n",-1);
     guint which=0;for(guint i=0;i<G_N_ELEMENTS(views);i++)if(!strcmp(field(l->state,"view"),views[i]))which=i;
+    for(guint i=0;i<G_N_ELEMENTS(channels);i++){
+        NtControlStyle style=l->navigation;
+        if(which==channel_views[i])style.normal=(NtCellStyle){jade,{48,64,78,240}};
+        TRY(nt_button_configure(l->tree,l->channels[i],bytes(channels[i]),&style));
+    }
+    gboolean chief=which==10,party=which==9;
+    const char *context[]={chief?"Mandate":party?"Post":"Message",chief?"Appoint":"Attach",chief?"Brief":party?"Invite":"View"};
+    for(guint i=0;i<3;i++)TRY(nt_button_configure(l->tree,l->actions[i+4],bytes(context[i]),&l->navigation));
     const char *section=field(l->state,"directory");
     JsonArray *lanes=json_object_get_array_member(l->state,"lanes");guint selected=0;
     for(guint i=0;i<json_array_get_length(lanes);i++)
@@ -304,6 +322,14 @@ static NtResult writing(Live *l,bool enable){
     l->typing=enable;
     update_policy(l);
     if(enable){
+        const char *view=field(l->state,"view");
+        const char *previous=l->draft_op;
+        l->draft_op=!strcmp(view,"party")?"party":!strcmp(view,"chief")?"mandate":"send";
+        if(!g_strcmp0(l->draft_op,"mandate")||g_strcmp0(previous,l->draft_op)||
+           g_strcmp0(l->draft_target,field(l->state,"selected"))){
+            const char *initial=!strcmp(l->draft_op,"mandate")?field(l->state,"mandate"):"";
+            TRY(nt_prompt_draft(l->tree,l->writer,bytes(initial),strlen(initial)));
+        }
         g_free(l->draft_target);l->draft_target=g_strdup(field(l->state,"selected"));
         TRY(nt_tree_set_focus(l->tree,l->writer));
     }else TRY(nt_tree_set_focus(l->tree,(NtNodeId){0}));
@@ -329,7 +355,7 @@ NtResult live_key(Live *l,guint key){
             NtByteView b=nt_text_bytes(nt_editor_text(l->draft));
             if(!b.count)return writing(l,false);
             char *msg=g_strndup(b.data,b.count);
-            gboolean ok=command(l,"send",msg,NULL);g_free(msg);
+            gboolean ok=command(l,l->draft_op,msg,NULL);g_free(msg);
             if(ok){
                 TRY(nt_editor_move(l->draft,NT_EDITOR_DOCUMENT_START,false));
                 TRY(nt_editor_move(l->draft,NT_EDITOR_DOCUMENT_END,true));
@@ -343,9 +369,13 @@ NtResult live_key(Live *l,guint key){
     if(key>='1'&&key<='4')command(l,"launch",providers[key-'1'],NULL);
     else if(key=='j'||key=='k')command(l,"select",key=='j'?"1":"-1",NULL);
     else if(key=='i'){
-        if(*field(l->state,"target"))return writing(l,true);
+        if(*field(l->state,"target")||!strcmp(field(l->state,"view"),"party")||!strcmp(field(l->state,"view"),"chief"))return writing(l,true);
         notice(l,"Launch or select a running agent to write a message.");
-    }else if(key=='t'){
+    }else if(key=='a'&&!strcmp(field(l->state,"view"),"chief"))command(l,"appoint","",NULL);
+    else if(key=='x'&&!strcmp(field(l->state,"view"),"chief"))command(l,"pause","",NULL);
+    else if(key=='b'&&!strcmp(field(l->state,"view"),"chief"))command(l,"brief","",NULL);
+    else if(key=='b'&&!strcmp(field(l->state,"view"),"party"))command(l,"invite",field(l->display,"instance"),NULL);
+    else if(key=='t'){
         const char *t=field(l->state,"target");
         if(*t){g_free(l->attach_target);l->attach_target=g_strdup(t);l->attach=true;}
         else notice(l,"Choose a running agent to attach.");
@@ -360,8 +390,10 @@ NtResult live_key(Live *l,guint key){
     else{
         guint view=0;
         if(key==NT_KEY_TAB){
-            for(guint i=0;i<G_N_ELEMENTS(views);i++)if(!strcmp(field(l->state,"view"),views[i]))view=(i+1)%G_N_ELEMENTS(views);
+            for(guint i=0;i<G_N_ELEMENTS(channel_views);i++)if(!strcmp(field(l->state,"view"),views[channel_views[i]]))view=channel_views[(i+1)%G_N_ELEMENTS(channel_views)];
         }else if(key=='e')view=1;else if(key=='p')view=2;else if(key=='u')view=3;else if(key=='d')view=4;
+        else if(key=='l')view=5;else if(key=='o')view=6;else if(key=='w')view=7;
+        else if(key=='y')view=8;else if(key=='h')view=9;else if(key=='c')view=10;
         else if(key!='s')return NT_RESULT_OK;
         command(l,"lens",views[view],NULL);
     }
@@ -369,22 +401,39 @@ NtResult live_key(Live *l,guint key){
 }
 NtResult live_intent(Live *l,NtNodeId id,NtControlEvent ev){
     if(ev.kind==NT_CONTROL_ACTIVATED){
+        for(guint i=0;i<G_N_ELEMENTS(channels);i++)if(id.slot==l->channels[i].slot){
+            if(l->typing)TRY(writing(l,false));
+            command(l,"lens",views[channel_views[i]],NULL);
+            return NT_RESULT_OK;
+        }
         for(guint i=0;i<7;i++)if(id.slot==l->actions[i].slot){
             if(l->typing)TRY(writing(l,false));
+            if(!strcmp(field(l->state,"view"),"chief")&&i>=5)return live_key(l,i==5?'a':'b');
+            if(!strcmp(field(l->state,"view"),"party")&&i==6)return live_key(l,'b');
             return live_key(l,i<4?'1'+i:i==4?'i':i==5?'t':NT_KEY_TAB);
         }
     }
     return NT_RESULT_OK;
+}
+static NtResult prompt_ink(void *user,size_t cluster,NtTimeUs now,NtRgba *color){
+    (void)now;
+    Visuals *v=user;
+    guint offset=(guint)(v->time/135000+v->selected*47);
+    *color=v->spectrum[(offset+cluster*3)%360];
+    return NT_RESULT_OK;
+}
+static NtResult prompt_caret(void *user,NtCaretState *caret){
+    return prompt_ink(user,0,caret->now,&caret->color);
 }
 NtResult live_build(Live *l,NtTree *tree,NtNodeId root,Visuals *vis,NtControlStyle style,
                     const char *repo,const char *agent,const char *model){
     l->tree=tree;l->visuals=vis;l->style=style;l->channel=-1;
     update_policy(l);
     vis->word="LIVE";vis->section="Agent workspace";
-    NtBoxItem rows[6];for(int i=0;i<6;i++)rows[i]=(NtBoxItem){.rows={.min=1,.max=1,.bounded=true},.grow_columns=true};
+    NtBoxItem rows[7];for(int i=0;i<7;i++)rows[i]=(NtBoxItem){.rows={.min=1,.max=1,.bounded=true},.grow_columns=true};
     rows[0].rows.min=rows[0].rows.max=2;rows[2].rows.min=rows[2].rows.max=3;
-    rows[3]=(NtBoxItem){.rows={.min=2},.grow_rows=true,.grow_columns=true};
-    NtBoxLayout stack={.kind=NT_BOX_LAYOUT_COLUMN,.items=rows,.item_count=6};
+    rows[4]=(NtBoxItem){.rows={.min=2},.grow_rows=true,.grow_columns=true};
+    NtBoxLayout stack={.kind=NT_BOX_LAYOUT_COLUMN,.items=rows,.item_count=7};
     NtNodeId col,head,bar,compose;
     TRY(nt_box_layout_mount(tree,root,passive,&stack,&col));
     NtLabelOptions empty=label(l,"",fog);
@@ -395,9 +444,16 @@ NtResult live_build(Live *l,NtTree *tree,NtNodeId root,Visuals *vis,NtControlSty
     TRY(nt_box_layout_mount(tree,col,passive,&row,&bar));
     NtControlStyle nav=style;nav.custom_marks=true;nav.marks.button_open=nt_mark_text(" ");nav.marks.button_close=nt_mark_text("");
     nav.normal.background=(NtRgba){33,40,65,210};
+    l->navigation=nav;
     for(guint i=0;i<7;i++)TRY(nt_button_mount(tree,bar,active,bytes(titles[i]),&nav,&l->actions[i]));
     static const NtComponentOps chart={.measure=score_measure,.layout=score_layout,.paint=score,.event=score_event};
     TRY(nt_tree_mount(tree,col,&chart,l,(NtMountOptions){.enabled=true,.hit_testable=true},&l->score));
+    NtBoxItem tabs[8];
+    for(guint i=0;i<G_N_ELEMENTS(tabs);i++)tabs[i]=(NtBoxItem){.grow_rows=true,.grow_columns=true};
+    row=(NtBoxLayout){.kind=NT_BOX_LAYOUT_ROW,.items=tabs,.item_count=G_N_ELEMENTS(tabs),.gap=1};
+    NtNodeId strip;
+    TRY(nt_box_layout_mount(tree,col,passive,&row,&strip));
+    for(guint i=0;i<G_N_ELEMENTS(tabs);i++)TRY(nt_button_mount(tree,strip,active,bytes(channels[i]),&nav,&l->channels[i]));
     static const NtComponentOps body={.measure=score_measure,.layout=score_layout,.paint=stream,.event=stream_event};
     TRY(nt_tree_mount(tree,col,&body,l,active,&l->stream));
     NtBoxItem entrycols[]={{.columns={.min=8,.max=8,.bounded=true},.grow_rows=true},{.grow_rows=true,.grow_columns=true}};
@@ -405,9 +461,13 @@ NtResult live_build(Live *l,NtTree *tree,NtNodeId root,Visuals *vis,NtControlSty
     TRY(nt_box_layout_mount(tree,col,passive,&row,&compose));
     TRY(nt_label_mount(tree,compose,passive,&empty,&l->prompt_label));
     NtEditorOptions opt={.lines=NT_EDITOR_SINGLE_LINE};TRY(nt_editor_create(NULL,bytes(""),&opt,&l->draft));
-    nav.normal=(NtCellStyle){fog,{27,34,56,200}};nav.focused=(NtCellStyle){jade,{36,44,68,255}};
-    NtEditorViewOptions editor={.editor=l->draft,.keys=nt_editor_stock_keys(),.style=&nav,.follow_caret=true,.show_caret=true};
-    TRY(nt_editor_view_mount(tree,compose,active,&editor,&l->writer));
+    NtPromptOptions prompt=nt_prompt_options_default();
+    prompt.editor=l->draft;prompt.keys=nt_editor_stock_keys();
+    prompt.fill=(NtTint){{29,39,68,255},.73};
+    prompt.selection=(NtTint){iris,.32};
+    prompt.ink=prompt_ink;prompt.ink_user=vis;
+    prompt.caret=(NtCaretOptions){.shape=NT_CARET_GLYPH_ON_SPACE,.color=jade,.style=prompt_caret,.user=vis};
+    TRY(nt_prompt_mount(tree,compose,active,&prompt,&l->writer));
     TRY(nt_label_mount(tree,col,passive,&empty,&l->foot));
     char *exe=g_file_read_link("/proc/self/exe",NULL),*dir=g_path_get_dirname(exe?exe:".");
     char *script=g_build_filename(dir,"..","libexec","switchyard","studio.py",NULL);

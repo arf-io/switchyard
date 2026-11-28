@@ -11,4 +11,7 @@ target_link_options(switchyard PRIVATE "LINKER:--wrap=nt_ansi_present")
 
 configure_file(studio.py studio.py COPYONLY)
 install(TARGETS switchyard RUNTIME DESTINATION bin)
-install(FILES studio.py DESTINATION libexec/switchyard)
+configure_file(room.py room.py COPYONLY)
+configure_file(room.py switchyard-party COPYONLY)
+install(PROGRAMS room.py DESTINATION bin RENAME switchyard-party)
+install(FILES studio.py room.py DESTINATION libexec/switchyard)

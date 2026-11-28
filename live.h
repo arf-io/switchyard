@@ -6,8 +6,10 @@
 
 typedef struct {
     NtTree *tree; Visuals *visuals; NtControlStyle style;
-    NtNodeId score, stream, foot, writer, prompt_label, actions[7];
+    NtNodeId score, stream, foot, writer, prompt_label, actions[7], channels[8];
     NtEditor *draft;
+    NtControlStyle navigation;
+    const char *draft_op;
     NtDispatchPolicy policy;
     JsonObject *state,*display;
     int stream_first, tools_x;
